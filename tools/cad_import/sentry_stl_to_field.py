@@ -9,17 +9,14 @@ from pathlib import Path
 import struct
 import xml.etree.ElementTree as ET
 
+from field_model_output import staged_model
+
 RECORD = struct.Struct('<12fH')
 COLLADA = 'http://www.collada.org/2005/11/COLLADASchema'
 COLORS = {'ground': '0.24 0.43 0.27 1', 'top': '0.65 0.69 0.74 1',
           'side': '0.32 0.36 0.42 1'}
 # 此 STL 的最后 155 面组成向内的封闭围挡压顶，按文件指纹匹配后修正绕序。
 RIM_SOURCE_SHA256 = 'aba82019962f672f819cb90c7be33face70faa4cfbf9ec33b44440e84dc68ce9'
-
-
-def sha256(path):
-    """记录输入文件指纹，区分相同文件名的不同模型。"""
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 def normal(triangle):
@@ -38,6 +35,10 @@ def normal(triangle):
 def read_stl(path):
     """保持既有场地朝向：内场西南角为原点，比赛地面为 z=0。"""
     data = Path(path).read_bytes()
+    return _read_stl(data, hashlib.sha256(data).hexdigest())
+
+
+def _read_stl(data, source_sha256):
     if len(data) < 84:
         raise ValueError('需要完整的二进制 STL 文件')
     count = struct.unpack_from('<I', data, 80)[0]
@@ -54,7 +55,7 @@ def read_stl(path):
                           .42 - values[i + 1] / 1000) for i in (0, 3, 6))
         normal(triangle)
         triangles.append(triangle)
-    if hashlib.sha256(data).hexdigest() == RIM_SOURCE_SHA256:
+    if source_sha256 == RIM_SOURCE_SHA256:
         triangles[-155:] = [(a, c, b) for a, b, c in triangles[-155:]]
     return triangles
 
@@ -122,9 +123,15 @@ def write_dae(path, triangles):
 
 def convert(source, out):
     """用同一组三角面生成静态场地的外观和碰撞模型。"""
-    source, out = Path(source), Path(out)
+    source = Path(source)
     source_data = source.read_bytes()
-    triangles = read_stl(source)
+    source_sha256 = hashlib.sha256(source_data).hexdigest()
+    triangles = _read_stl(source_data, source_sha256)
+    with staged_model(out) as staged:
+        return _write_model(source.name, source_data, source_sha256, triangles, staged)
+
+
+def _write_model(source_name, source_data, source_sha256, triangles, out):
     meshes = out / 'meshes'
     meshes.mkdir(parents=True, exist_ok=True)
     (out / 'source').mkdir(exist_ok=True)
@@ -160,7 +167,7 @@ def convert(source, out):
 ''', encoding='utf-8')
     vertices = [p for triangle in triangles for p in triangle]
     stats = {
-        'source': source.name, 'source_sha256': sha256(source), 'triangles': len(triangles),
+        'source': source_name, 'source_sha256': source_sha256, 'triangles': len(triangles),
         'units': 'metres', 'up_axis': 'Z', 'play_surface_z': 0.0,
         'transform': 'x=12.3-X/1000; y=8.3-Z/1000; z=0.42-Y/1000',
         'extent': {axis: [round(min(p[i] for p in vertices), 6),
@@ -168,7 +175,7 @@ def convert(source, out):
                    for i, axis in enumerate('xyz')},
         'collision': 'static triangle mesh; original STL topology preserved',
         'colors': 'generated flat colors; STL contains no textures',
-        'reversed_rim_faces': 155 if sha256(source) == RIM_SOURCE_SHA256 else 0,
+        'reversed_rim_faces': 155 if source_sha256 == RIM_SOURCE_SHA256 else 0,
     }
     (meshes / 'field_stats.json').write_text(
         json.dumps(stats, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')

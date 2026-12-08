@@ -20,6 +20,8 @@ from pathlib import Path
 
 import numpy as np
 
+from field_model_output import staged_model
+
 # 场地坐标约定：内场 12 × 8 m，西南角为原点；围挡外扩 0.3 m
 FIELD_W, FIELD_H = 12.0, 8.0
 WALL = 0.3
@@ -193,9 +195,9 @@ def write_dae(path, groups):
     for mat, idx, _ in blocks:
         out.append(f'      <triangles material="{mat}" count="{len(idx)}">')
         out.append('        <input semantic="VERTEX" source="#verts" offset="0"/>')
-        out.append('        <input semantic="NORMAL" source="#nrm" offset="0"/>')
-        out.append('        <input semantic="TEXCOORD" source="#uv" offset="0" set="0"/>')
-        out.append('        <p>' + ' '.join(str(v) for v in idx.ravel()) + '</p>')
+        out.append('        <input semantic="NORMAL" source="#nrm" offset="1"/>')
+        out.append('        <input semantic="TEXCOORD" source="#uv" offset="2" set="0"/>')
+        out.append('        <p>' + ' '.join(f'{v} {v} {v}' for v in idx.ravel()) + '</p>')
         out.append('      </triangles>')
     out += ['    </mesh></geometry>', '  </library_geometries>',
             '  <library_visual_scenes>', '    <visual_scene id="Scene" name="Scene">',
@@ -213,12 +215,19 @@ def height_columns(tris, res=0.05):
     nz = face_normals_z(tris)
     for t in tris[np.abs(nz) > 0.9]:
         z = t[:, 2].mean()
-        lo = np.floor((t[:, :2].min(0) + WALL) / res).astype(int)
-        hi = np.ceil((t[:, :2].max(0) + WALL) / res).astype(int)
-        lo = np.clip(lo, 0, [nx - 1, ny - 1])
-        hi = np.clip(hi, 0, [nx - 1, ny - 1])
-        block = hm[lo[0]:hi[0] + 1, lo[1]:hi[1] + 1]
-        hm[lo[0]:hi[0] + 1, lo[1]:hi[1] + 1] = np.maximum(block, z)
+        xy = t[:, :2]
+        lo = np.maximum(np.floor((xy.min(0) + WALL) / res).astype(int), 0)
+        hi = np.minimum(np.ceil((xy.max(0) + WALL) / res).astype(int), [nx, ny])
+        block = hm[lo[0]:hi[0], lo[1]:hi[1]]
+        if not block.size:
+            continue
+        x = (np.arange(lo[0], hi[0]) + 0.5)[:, None] * res - WALL
+        y = (np.arange(lo[1], hi[1]) + 0.5)[None, :] * res - WALL
+        edges = np.roll(xy, -1, axis=0) - xy
+        side = (edges[:, 0, None, None] * (y - xy[:, 1, None, None])
+                - edges[:, 1, None, None] * (x - xy[:, 0, None, None]))
+        inside = (side >= -1e-12).all(axis=0) | (side <= 1e-12).all(axis=0)
+        np.maximum(block, z, out=block, where=inside)
     return hm, res
 
 
@@ -245,8 +254,8 @@ def greedy_rects(mask):
 def collision_boxes(hm, res):
     """地台一块、围挡四条、场内平台按实测高度逐块生成封闭碰撞盒。"""
     nx, ny = hm.shape
-    xs = np.arange(nx) * res - WALL
-    ys = np.arange(ny) * res - WALL
+    xs = (np.arange(nx) + 0.5) * res - WALL
+    ys = (np.arange(ny) + 0.5) * res - WALL
     inside = ((xs >= 0) & (xs <= FIELD_W))[:, None] & \
              ((ys >= 0) & (ys <= FIELD_H))[None, :]
 
@@ -339,7 +348,13 @@ MODEL_CONFIG = """<?xml version="1.0"?>
 def convert(step, out, tol=1.0, texture_source=None):
     """转换场地并返回几何统计，失败时抛出异常。"""
     _require_deps()
-    out = Path(out)
+    with staged_model(out) as staged:
+        stats = _convert(step, staged, tol, texture_source)
+    stats['out'] = str(Path(out))
+    return stats
+
+
+def _convert(step, out, tol, texture_source):
     (out / 'meshes').mkdir(parents=True, exist_ok=True)
     texture = out / 'materials' / 'textures' / TEXTURE_NAME
     if not texture.is_file():
@@ -376,18 +391,21 @@ def convert(step, out, tol=1.0, texture_source=None):
     if not (out / 'model.config').is_file():
         (out / 'model.config').write_text(MODEL_CONFIG, encoding='utf-8')
 
+    base = boxes[0]
+    low = [round(p - s / 2, 3) for p, s in zip(base['pose'], base['size'])]
+    high = [round(p + s / 2, 3) for p, s in zip(base['pose'], base['size'])]
+    top = max(box['top'] for box in boxes)
     stats = {
         'source': str(Path(step).resolve()),
         'triangles': int(len(all_tris)),
         'parts': {k: int(len(v)) for k, v in parts.items()},
         'materials': {m: int((mats == m).sum()) for m in MAT_ORDER if (mats == m).any()},
         'collision_boxes': boxes,
-        'extent': {'x': [0.0, OUTER_W], 'y': [0.0, OUTER_H], 'z': [BASE_Z, WALL_TOP]},
+        'extent': {'x': [low[0], high[0]], 'y': [low[1], high[1]], 'z': [low[2], top]},
     }
     (out / 'meshes' / 'field_stats.json').write_text(json.dumps(stats, indent=1),
                                                      encoding='utf-8')
     stats['collision_count'] = count
-    stats['out'] = str(out)
     return stats
 
 
