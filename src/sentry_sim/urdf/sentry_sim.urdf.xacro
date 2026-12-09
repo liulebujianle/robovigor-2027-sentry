@@ -4,6 +4,7 @@
   双雷达仿真传感器 (lidar.xacro) 与 C++ 全向底盘 / 大 Yaw 稳定插件。
 -->
 <robot name="robovigor_sentry" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:arg name="standalone_navigation" default="false"/>
   <xacro:include filename="$(find sentry_description)/urdf/sentry.urdf.xacro"/>
   <xacro:include filename="$(find sentry_sim)/urdf/gazebo/lidar.xacro"/>
 
@@ -39,6 +40,9 @@
     <plugin name="sentry_omni_drive" filename="libsentry_omni_drive.so">
       <ros>
         <namespace>/</namespace>
+        <xacro:if value="$(arg standalone_navigation)">
+          <remapping>/cmd_vel:=/sentry_sim/cmd_vel</remapping>
+        </xacro:if>
       </ros>
       <xacro:macro name="drive_wheel" params="n">
         <wheel joint="wheel_${n}_joint">

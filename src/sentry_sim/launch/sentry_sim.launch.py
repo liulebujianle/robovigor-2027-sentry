@@ -3,6 +3,8 @@
 import os
 from pathlib import Path
 
+import yaml
+
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription
@@ -15,6 +17,7 @@ from launch_ros.actions import Node
 def generate_launch_description() -> LaunchDescription:
     sim_share = Path(get_package_share_directory("sentry_sim"))
     scene_file = sim_share / "worlds" / "sentry_map.sdf"
+    spawn = yaml.safe_load((sim_share / "config/sentry_simulation.yaml").read_text(encoding="utf-8"))["spawn"]
     gazebo_env = {
         "GAZEBO_MODEL_PATH": str(sim_share / "worlds" / "models")
         + os.pathsep
@@ -25,9 +28,9 @@ def generate_launch_description() -> LaunchDescription:
         [
             DeclareLaunchArgument("gui", default_value="true"),
             DeclareLaunchArgument("rviz", default_value="true"),
-            DeclareLaunchArgument("x", default_value="1.25"),
-            DeclareLaunchArgument("y", default_value="6.75"),
-            DeclareLaunchArgument("z", default_value="0.118"),
+            DeclareLaunchArgument("standalone_navigation", default_value="false"),
+            DeclareLaunchArgument("rviz_config", default_value=str(sim_share / "rviz/sentry_map.rviz")),
+            *[DeclareLaunchArgument(axis, default_value=str(spawn[axis])) for axis in ("x", "y", "z")],
             ExecuteProcess(
                 cmd=[
                     "gzserver",
@@ -53,6 +56,7 @@ def generate_launch_description() -> LaunchDescription:
                     "x": LaunchConfiguration("x"),
                     "y": LaunchConfiguration("y"),
                     "z": LaunchConfiguration("z"),
+                    "standalone_navigation": LaunchConfiguration("standalone_navigation"),
                 }.items(),
             ),
             Node(
@@ -66,7 +70,7 @@ def generate_launch_description() -> LaunchDescription:
                 executable="rviz2",
                 output="screen",
                 parameters=[{"use_sim_time": True}],
-                arguments=["-d", str(sim_share / "rviz" / "sentry_map.rviz")],
+                arguments=["-d", LaunchConfiguration("rviz_config")],
                 condition=IfCondition(LaunchConfiguration("rviz")),
             ),
         ]

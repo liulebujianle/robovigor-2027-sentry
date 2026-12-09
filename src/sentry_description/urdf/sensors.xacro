@@ -7,12 +7,16 @@
     front_camera_optical_frame 为 OpenCV 光学系 (X右 Y下 Z前)。
 -->
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:arg name="standalone_navigation" default="false"/>
   <xacro:property name="mounts" value="${xacro.load_yaml('$(find sentry_description)/config/frames.yaml')['frames']}"/>
 
   <xacro:macro name="lidar_mount" params="name parent:=gimbal_yaw_link">
+    <xacro:property name="mount_rpy" value="${mounts[name]['rpy']}"/>
+    <xacro:property name="level_sensor" value="$(arg standalone_navigation)"/>
     <joint name="${name}_fixed" type="fixed">
       <parent link="${parent}"/><child link="${name}"/>
-      <origin xyz="${mounts[name]['xyz']}" rpy="${mounts[name]['rpy']}"/>
+      <origin xyz="${mounts[name]['xyz']}"
+              rpy="${'0 0 ' + mount_rpy.split()[2] if name == 'mid360s_link' and level_sensor else mount_rpy}"/>
     </joint>
   </xacro:macro>
   <material name="lidar_housing"><color rgba="0.16 0.18 0.20 1"/></material>
