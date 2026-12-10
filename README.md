@@ -110,14 +110,29 @@ ssh robovigor@192.168.10.11  # nano1（步兵）
 ssh robovigor@192.168.10.12  # nano2（重装）
 ```
 
-### 3. 双 Orin Nano 小电脑启动（队长合入 PR 后上车验证）
-```bash
-# Nano-A 自瞄板 (192.168.10.1)
-docker compose -f docker/docker-compose.yml --profile vision up -d
+### 3. 双 Orin Nano 实车上机与启动速查（详见 [`docs/jetson_deploy.md`](docs/jetson_deploy.md)）
 
-# Nano-B 导航决策板 (192.168.10.2)
-docker compose -f docker/docker-compose.yml --profile nav up -d
-```
+> **操作顺序铁律**：务必先在联网状态下完成 **拉代码 → 宿主机配置 → Docker 构建与驱动/权重准备**，所有功能验证无误后再在赛前封车阶段执行禁用无线脚本与开机自启。
+
+1. **同步代码**：联网后在板子上执行 `cd ~/robovigor-2027-sentry && git pull`（Wi-Fi 不可用时可用 USB-C 共享网络，见部署手册）。
+2. **宿主机一次性初始化（双板必做）**：
+   - 调大内核 UDP 缓冲区 `net.core.rmem_max=26214400`（否则 CycloneDDS 4MB 下限会导致节点报 `rmw handle is invalid`）；
+   - 安装 udev 规则 `sudo cp scripts/host/99-robovigor.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger`。
+3. **首次构建镜像**（日常改 Python/YAML 无需重 build，直接 `docker restart`）：
+   ```bash
+   docker compose -f docker/docker-compose.yml --profile vision build   # Nano-A
+   docker compose -f docker/docker-compose.yml --profile nav build      # Nano-B
+   ```
+4. **Nano-A 硬件与模型准备**：安装大恒 ARM64 Galaxy SDK (`libgxiapi.so` + `gxipy`)、放入 `.onnx` 权重并运行 `scripts/build_trt_engine.sh` 编译 FP16 `.engine`、更新 `sentry_autoaim.yaml` 内外参。
+5. **启动容器并验收**（查 `docker logs`、`ros2 topic hz /camera/image_raw` 与 `/gimbal/state`）：
+   ```bash
+   # Nano-A 自瞄板 (192.168.10.1)
+   docker compose -f docker/docker-compose.yml --profile vision up -d
+
+   # Nano-B 导航决策板 (192.168.10.2)
+   docker compose -f docker/docker-compose.yml --profile nav up -d
+   ```
+6. **赛前封车与开机自启（最后一步）**：执行 `sudo bash scripts/host/setup_dual_nano_net.sh --role <nano-a|nano-b> --iface enP8p1s0` 禁无线并启用 `robovigor-sentry.service`。
 
 ---
 
@@ -125,7 +140,7 @@ docker compose -f docker/docker-compose.yml --profile nav up -d
 
 所有代码必须严格遵守 **Fork → 新建 `feat/fix` 分支 → 本地调试通过 → 发起 PR → 队长审查并上小电脑实测** 流程（详见 [`docs/TEAM_GUIDELINES.md`](docs/TEAM_GUIDELINES.md)）。
 
-- **团队协作规范**：[`docs/TEAM_GUIDELINES.md`](docs/TEAM_GUIDELINES.md)
+- **团队协作与实车部署**：[`docs/TEAM_GUIDELINES.md`](docs/TEAM_GUIDELINES.md) · [`docs/jetson_deploy.md`](docs/jetson_deploy.md)
 - **系统、协议与坐标树**：[`docs/architecture.md`](docs/architecture.md) · [`docs/serial_protocol.md`](docs/serial_protocol.md) · [`docs/frames_and_tf.md`](docs/frames_and_tf.md)
 - **三大子系统开发指引**：[`docs/autoaim_architecture.md`](docs/autoaim_architecture.md) · [`docs/navigation_architecture.md`](docs/navigation_architecture.md) · [`docs/decision_architecture.md`](docs/decision_architecture.md)
 - **赛前检录与重装储备**：[`docs/checklist_rmul2027.md`](docs/checklist_rmul2027.md) · [`docs/future_rl_autoaim_plan.md`](docs/future_rl_autoaim_plan.md)

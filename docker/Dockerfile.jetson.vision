@@ -37,7 +37,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # 2. 安装轻量 Python 视觉/串口/Web 调试依赖（不装 torch，省下 ~1.8GB 共享内存！）
+# 注：锁死 numpy<2，避免破坏 apt 版 python3-opencv 与 ros-humble-cv-bridge 的 ABI
 RUN python3 -m pip install --no-cache-dir \
+    "numpy<2" \
     pyserial>=3.5 \
     flask>=2.2 \
     onnxruntime>=1.16.0
