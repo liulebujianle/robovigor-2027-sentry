@@ -18,6 +18,8 @@
   <depend>tf2_ros</depend>
 
   <exec_depend>sentry_description</exec_depend>
+  <exec_depend>sentry_bringup</exec_depend>
+  <exec_depend>rviz2</exec_depend>
   <exec_depend>sentry_perception</exec_depend>
   <exec_depend>sentry_navigation</exec_depend>
   <exec_depend>sentry_decision</exec_depend>
