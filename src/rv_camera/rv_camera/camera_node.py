@@ -12,6 +12,8 @@
   可思考如何将相机采集直接内嵌进 autoaim_node 同进程零拷贝调用。
 ================================================================================
 """
+import sys
+from cv_bridge import CvBridge
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
@@ -26,6 +28,7 @@ class CameraNode(Node):
 
     def __init__(self) -> None:
         super().__init__("camera_node")
+        self._bridge = CvBridge()
 
         self.declare_parameter("source_type", "galaxy")  # "galaxy" 或 "video"
         self.declare_parameter("video_path", "data/videos/test_armor.mp4")
@@ -41,6 +44,7 @@ class CameraNode(Node):
         self.declare_parameter("wb_blue", 1.38)
         self.declare_parameter("rotate_180", False)
         self.declare_parameter("frame_id", "front_camera_optical_frame")
+        self.declare_parameter("distortion_model", "plumb_bob")
         self.declare_parameter(
             "camera_matrix.data",
             [1666.67, 0.0, 640.0, 0.0, 1666.67, 512.0, 0.0, 0.0, 1.0],
@@ -58,11 +62,22 @@ class CameraNode(Node):
 
         k_data = [float(x) for x in self.get_parameter("camera_matrix.data").value]
         d_data = [float(x) for x in self.get_parameter("distortion_coefficients.data").value]
+        distortion_model = self.get_parameter("distortion_model").value
+
+        if distortion_model != "plumb_bob":
+            raise ValueError(
+                f"不支持的 distortion_model {distortion_model!r}，当前仅支持 'plumb_bob'"
+            )
+
+        if len(d_data) != 5:
+            raise ValueError(
+                f"plumb_bob 需要 5 个畸变系数，实际配置了 {len(d_data)} 个"
+            )
 
         self._cam_info = CameraInfo()
         self._cam_info.width = self.width
         self._cam_info.height = self.height
-        self._cam_info.distortion_model = "plumb_bob"
+        self._cam_info.distortion_model = distortion_model
         self._cam_info.k = k_data
         self._cam_info.d = d_data
         self._cam_info.r = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
@@ -110,22 +125,17 @@ class CameraNode(Node):
         frame, _ = self._driver.get_frame()
         if frame is None:
             return
-        stamp = self.get_clock().now().to_msg()
-        h, w = frame.shape[:2]
 
-        img_msg = Image()
+        stamp = self.get_clock().now().to_msg()
+        # CvBridge 批量写入像素，避开 frame.tobytes() 给 Image.data 直接赋 bytes 时的逐项校验造成的延时
+        img_msg = self._bridge.cv2_to_imgmsg(frame, encoding="bgr8")
         img_msg.header.stamp = stamp
         img_msg.header.frame_id = self.frame_id
-        img_msg.height = h
-        img_msg.width = w
-        img_msg.encoding = "bgr8"
-        img_msg.step = w * 3
-        img_msg.data = frame.tobytes()
         self._img_pub.publish(img_msg)
 
         self._cam_info.header = img_msg.header
-        self._cam_info.width = w
-        self._cam_info.height = h
+        self._cam_info.width = img_msg.width
+        self._cam_info.height = img_msg.height
         self._info_pub.publish(self._cam_info)
 
     def destroy_node(self) -> bool:
@@ -135,13 +145,25 @@ class CameraNode(Node):
 
 def main(args=None) -> None:
     rclpy.init(args=args)
-    node = CameraNode()
+    node = None
+
     try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
+        try:
+            node = CameraNode()
+        except (RuntimeError, FileNotFoundError) as exc:
+            # 启动错误：相机未连接、SDK 缺失、视频无法打开等
+            print(f"[camera_node] 启动失败: {exc}", file=sys.stderr)
+            raise SystemExit(1) from None
+
+        try:
+            rclpy.spin(node)
+        except KeyboardInterrupt:
+            pass
+
     finally:
-        node.destroy_node()
+        # SystemExit、KeyboardInterrupt 和其他异常都会经过这里
+        if node is not None:
+            node.destroy_node()
         rclpy.try_shutdown()
 
 
