@@ -10,7 +10,7 @@
   - /odom           (nav_msgs/msg/Odometry)          : 哨兵当前位姿 (或优先查 TF map->base_footprint)
 发布话题 / Action 调用：
   - /decision/vision_ctrl  (rv_interfaces/msg/SentryVisionCtrl) : 跨网线控制 Nano-A 禁火/扫描/转头/限频
-  - /chassis/spin_gear     (std_msgs/msg/UInt8)                 : 底盘小陀螺档位 (0/1/2)
+  - /chassis/spin_gear_cmd (std_msgs/msg/UInt8)                 : 小陀螺档位意图 (0/1/2)，经 travel_spin 后才是 /chassis/spin_gear
   - /cmd_vel_referee_halt  (geometry_msgs/msg/Twist)            : 最高优先级 100 裁判禁动零速锁
   - /cmd_vel_tactical      (geometry_msgs/msg/Twist)            : 优先级 50 战术规避速度 (42mm 受击横移)
   - /navigate_to_pose      (nav2_msgs/action/NavigateToPose)    : 向 Nav2 下发/取消平地目标点
@@ -73,7 +73,9 @@ class SentryDecisionNode(Node):
 
         # 发布与 Nav2 Action Client
         self._vision_pub = self.create_publisher(SentryVisionCtrl, "/decision/vision_ctrl", 10)
-        self._spin_pub = self.create_publisher(UInt8, "/chassis/spin_gear", 10)
+        # 发布的是"意图"，实际档位由 sentry_navigation/travel_spin 决定：
+        #   在动 → 透传；停稳/到点 → 0（避免到了点还在转）
+        self._spin_pub = self.create_publisher(UInt8, "/chassis/spin_gear_cmd", 10)
         self._halt_pub = self.create_publisher(Twist, "/cmd_vel_referee_halt", 10)
         self._tactical_pub = self.create_publisher(Twist, "/cmd_vel_tactical", 10)
         self._nav_client = ActionClient(self, NavigateToPose, "/navigate_to_pose")

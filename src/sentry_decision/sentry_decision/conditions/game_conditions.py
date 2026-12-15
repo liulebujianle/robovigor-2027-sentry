@@ -10,7 +10,6 @@
   4. IsUnderAttackAndUnlocked: 近 3.5s 内有装甲板受击反馈且当前无视觉锁敌（或遭 42mm 重装巨炮命中）
 ================================================================================
 """
-import py_trees
 from py_trees.behaviour import Behaviour
 from py_trees.common import Status
 

@@ -8,7 +8,7 @@
   3. sentry_sensors      : Mid-360S (360°) + Odin1 Lite (120°前向补盲) 双雷达驱动
   4. sentry_perception   : 大 Yaw 实时点云投影 + CropBox 车身自滤除 + 障碍融合
   5. sentry_localization : Mid-360S Point-LIO 里程计 + 启动区 ICP 重定位 (map->odom)
-  6. sentry_navigation   : RMUL 2027 地图 + Keepout 三大禁区 + Theta* + MPPI(Omni) + twist_mux
+  6. sentry_navigation   : RMUL 2027 地图 + Keepout 三大禁区 + A* + MPPI(Omni) + twist_mux
   7. sentry_decision     : 10Hz py_trees 5 分支全自主战术行为树
 ================================================================================
 """
