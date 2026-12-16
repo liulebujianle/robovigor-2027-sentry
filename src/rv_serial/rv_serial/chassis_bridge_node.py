@@ -205,7 +205,7 @@ class ChassisBridgeNode(Node):
             payload = ChassisCmdPayload(
                 vx_m_s=vx,
                 vy_m_s=vy,
-                wz_rad_s=wz,
+                wz_rad_s=0.0 if self.spin_zero_wz and spin_gear else wz,
                 spin_gear=spin_gear,
                 follow_gimbal=self.follow_gimbal,
             ).to_bytes()

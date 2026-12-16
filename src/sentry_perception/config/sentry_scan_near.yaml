@@ -9,7 +9,7 @@
 #   0.2 m 台面的竖直面从 0 到 0.2 m；0.27 m 矮墙到 0.27 m。
 #   下限 0.02 m 保留贴地点（地面在 base_footprint 是 0，留 2 cm 容差给车身俯仰）。
 #   上限 0.30 m 避开与 /scan 高度带（0.08~0.65）重叠过多，减少同一物体被标两次。
-pointcloud_to_laserscan:
+pointcloud_to_laserscan_near:
   ros__parameters:
     target_frame: base_footprint
     transform_tolerance: 0.05

@@ -174,9 +174,6 @@ def main(args=None):
                     if now-mid[0] < self.wait:
                         return
                     state = 'mid_only: odin_tf'
-            if not len(a):
-                self.report(now, 'waiting_mid: empty after filter')
-                return
             self.last = mid[0]
             # Only consume the matched frame. Keep newer frames for the next cycle.
             if odin is not None:

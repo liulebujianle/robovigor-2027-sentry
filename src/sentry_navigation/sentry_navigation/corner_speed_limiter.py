@@ -33,6 +33,7 @@ import rclpy
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Path
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Bool, Float32
 from tf2_ros import Buffer, TransformException, TransformListener
@@ -73,6 +74,7 @@ class CornerSpeedLimiter(Node):
         d("brake_latch_sec", 0.60)          # 急停锁存时长
         d("emergency_slew_bypass", True)    # 急停绕过斜率限制（立即停）
         # ---- 其他 ----
+        d("scan_timeout_sec", 0.3)
         d("path_timeout_sec", 1.0)
         d("rate_hz", 20.0)
         d("cmd_in_topic", "/cmd_vel_nav_raw")
@@ -97,11 +99,14 @@ class CornerSpeedLimiter(Node):
         self.approach = float(gp("approach_rate_mps").value)
         self.latch_sec = float(gp("brake_latch_sec").value)
         self.bypass = bool(gp("emergency_slew_bypass").value)
+        self.scan_timeout = float(gp("scan_timeout_sec").value)
         self.path_timeout = float(gp("path_timeout_sec").value)
 
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
 
+        self._scan = None
+        self._scan_recv_ns = None
         self._path = None
         self._path_recv_ns = 0
         self._motion_yaw = 0.0            # 运动方向（base 系），扇区中心
@@ -114,7 +119,7 @@ class CornerSpeedLimiter(Node):
         self._emergency = False
 
         self.create_subscription(Path, "/plan", self._on_plan, 5)
-        self.create_subscription(LaserScan, str(gp("scan_topic").value), self._on_scan, 5)
+        self.create_subscription(LaserScan, str(gp("scan_topic").value), self._on_scan, qos_profile_sensor_data)
         self.create_subscription(Twist, str(gp("cmd_in_topic").value), self._on_cmd, 5)
         self.pub_cmd = self.create_publisher(Twist, str(gp("cmd_out_topic").value), 10)
         self.pub_dbg = self.create_publisher(Float32, "/corner_speed_limit", 10)
@@ -135,6 +140,11 @@ class CornerSpeedLimiter(Node):
         # 扇区中心跟着"运动方向"：全向底盘横移时，车头方向不是危险方向
         if math.hypot(msg.linear.x, msg.linear.y) > 0.02:
             self._motion_yaw = math.atan2(msg.linear.y, msg.linear.x)
+        # Re-evaluate the cached observation before forwarding a changed direction.
+        if self.enabled:
+            if self._scan is not None:
+                self._measure_scan(self._scan)
+            self._tick()
 
         out = Twist()
         out.linear.x = msg.linear.x * self._factor
@@ -145,7 +155,12 @@ class CornerSpeedLimiter(Node):
         self.pub_cmd.publish(out)
 
     def _on_scan(self, msg: LaserScan) -> None:
-        """在"运动方向 ±half"的扇区里找最近距离，并做突发障碍检测。"""
+        self._scan = msg
+        self._scan_recv_ns = self.get_clock().now().nanoseconds
+        self._measure_scan(msg)
+
+    def _measure_scan(self, msg: LaserScan) -> None:
+        """Measure the current motion sector in the latest scan."""
         best = float("inf")
         amin, inc = msg.angle_min, msg.angle_increment
         lo, hi = msg.range_min, msg.range_max
@@ -213,7 +228,7 @@ class CornerSpeedLimiter(Node):
                         v_ratio_min=self.v_min / max(self.v_top, 1e-3),
                         stop_clearance=self.stop_clear,
                         obstacle_slow_start=self.obs_start)
-        elif self.enabled:
+        if self.enabled and reason == "straight":
             v_lim, reason = speed_limit(
                 self.v_top, self.v_min, d_front=self._front_range,
                 a_brake=self.a_brake, stop_clearance=self.stop_clear,
@@ -222,7 +237,11 @@ class CornerSpeedLimiter(Node):
         # ---- 急停判定 ----
         latched = now_ns < self._brake_until_ns
         too_close = self._front_range < self.emergency_m
-        emergency = self.enabled and (latched or too_close)
+        scan_age = ((now_ns - self._scan_recv_ns) * 1e-9
+                    if self._scan_recv_ns is not None else float("inf"))
+        scan_stale = not 0.0 <= scan_age <= self.scan_timeout
+        emergency = self.enabled and (latched or too_close or scan_stale)
+        was_emergency = self._emergency
         if emergency:
             reason = "brake"
             if too_close and not latched:
@@ -232,13 +251,18 @@ class CornerSpeedLimiter(Node):
             self._emergency = False
 
         # ---- 限幅 + 斜率限制 ----
-        target = max(self.v_min, min(self.v_top, v_lim)) / max(self.v_top, 1e-3)
+        if emergency and not was_emergency:
+            self.pub_cmd.publish(Twist())
+
+        target = max(0.0, min(self.v_top, v_lim)) / max(self.v_top, 1e-3)
         dt = 1.0 / float(self.get_parameter("rate_hz").value)
         step = self.slew * dt
-        if emergency and self.bypass:
+        if emergency and (self.bypass or scan_stale):
             self._factor = 0.0                       # 立即停，不等斜率
         elif emergency:
             self._factor = max(0.0, self._factor - step)
+        elif target < self._factor and reason == "obstacle":
+            self._factor = target
         else:
             self._factor += max(-step, min(step, target - self._factor))
         self._factor = max(0.0, min(1.0, self._factor))

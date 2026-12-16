@@ -127,9 +127,10 @@ def speed_limit(v_top, v_min, *, kappa=0.0, dtheta=0.0, d_front=float("inf"),
         if v_turn < v:
             v, reason = v_turn, "turn"
 
+    v = max(v_min, min(v_top, v))
     if math.isfinite(d_front) and d_front < obstacle_slow_start:
         v_obs = math.sqrt(max(0.0, 2.0 * a_brake * (d_front - stop_clearance)))
         if v_obs < v:
             v, reason = v_obs, "obstacle"
 
-    return max(v_min, min(v_top, v)), reason
+    return max(0.0, min(v_top, v)), reason

@@ -52,14 +52,18 @@ class TravelSpin(Node):
         d("stop_hold_sec", 0.80)                 # 连续停这么久才停转（到点驻守）
         d("default_request", 1)              # 与 bridge 的 spin_gear_default 对齐
         d("publish_hz", 20.0)
+        d("cmd_timeout_sec", 0.2)
 
         gp = self.get_parameter
         self.enabled = bool(gp("enabled").value)
         self.thresh = float(gp("move_speed_thresh").value)
         self.confirm = float(gp("move_confirm_sec").value)
+        self.cmd_timeout = float(gp("cmd_timeout_sec").value)
         self.hold = float(gp("stop_hold_sec").value)
 
         self._request = int(gp("default_request").value)
+        self._last_cmd = None
+        self._last_now = None
         self._speed = 0.0
         self._spinning = False
         self._moving_since = None
@@ -83,12 +87,25 @@ class TravelSpin(Node):
 
     def _on_cmd(self, msg: Twist) -> None:
         self._speed = math.hypot(float(msg.linear.x), float(msg.linear.y))
+        self._last_cmd = self._now() if math.isfinite(self._speed) else None
 
     def _tick(self) -> None:
         now = self._now()
 
+        if self._last_now is not None and now < self._last_now:
+            self._last_cmd = None
+            self._moving_since = self._still_since = None
+        self._last_now = now
+
         if not self.enabled:
             self.pub.publish(UInt8(data=self._request))
+            return
+
+        if self._last_cmd is None or not 0 <= now - self._last_cmd <= self.cmd_timeout:
+            self._spinning = False
+            self._moving_since = self._still_since = None
+            self.pub.publish(UInt8(data=0))
+            self.pub_spinning.publish(Bool(data=False))
             return
 
         # 请求为 0（待命/禁动/撤退关陀螺）→ 直接透传，并复位状态
