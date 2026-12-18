@@ -23,7 +23,6 @@ def generate_launch_description() -> LaunchDescription:
     sim_share = Path(get_package_share_directory("sentry_sim"))
     perc_share = Path(get_package_share_directory("sentry_perception"))
     nav_share = Path(get_package_share_directory("sentry_navigation"))
-    dec_share = Path(get_package_share_directory("sentry_decision"))
 
     return LaunchDescription(
         [
@@ -48,12 +47,6 @@ def generate_launch_description() -> LaunchDescription:
                     "robot_color": LaunchConfiguration("robot_color"),
                 }.items(),
             ),
-            IncludeLaunchDescription(
-                PythonLaunchDescriptionSource(str(dec_share / "launch" / "decision.launch.py")),
-                launch_arguments={
-                    "use_sim_time": "true",
-                    "robot_color": LaunchConfiguration("robot_color"),
-                }.items(),
-            ),
+            # sentry_decision 已清空待重写；完成后恢复此处的 decision.launch.py 引入
         ]
     )
