@@ -115,6 +115,7 @@ class CornerSpeedLimiter(Node):
         self._prev_range_ns = 0
         self._brake_until_ns = 0
         self._factor = 1.0
+        self._last_tick_ns = None
         self._reason = "straight"
         self._emergency = False
 
@@ -143,7 +144,7 @@ class CornerSpeedLimiter(Node):
         # Re-evaluate the cached observation before forwarding a changed direction.
         if self.enabled:
             if self._scan is not None:
-                self._measure_scan(self._scan)
+                self._measure_scan(self._scan, cached=True)
             self._tick()
 
         out = Twist()
@@ -159,7 +160,7 @@ class CornerSpeedLimiter(Node):
         self._scan_recv_ns = self.get_clock().now().nanoseconds
         self._measure_scan(msg)
 
-    def _measure_scan(self, msg: LaserScan) -> None:
+    def _measure_scan(self, msg: LaserScan, *, cached=False) -> None:
         """Measure the current motion sector in the latest scan."""
         best = float("inf")
         amin, inc = msg.angle_min, msg.angle_increment
@@ -172,8 +173,12 @@ class CornerSpeedLimiter(Node):
             if -self.scan_half <= da <= self.scan_half and r < best:
                 best = r
         self._front_range = best
+        if cached:
+            # Reproject the previous sample without advancing the scan clock.
+            self._prev_range = best
+            return
 
-        now_ns = self.get_clock().now().nanoseconds
+        now_ns = self._scan_recv_ns
         dt = (now_ns - self._prev_range_ns) * 1e-9 if self._prev_range_ns else 0.0
 
         if math.isfinite(best):
@@ -210,7 +215,7 @@ class CornerSpeedLimiter(Node):
 
         if self.enabled and self._path is not None and len(self._path.poses) > 2:
             age = (now_ns - self._path_recv_ns) * 1e-9
-            if age <= self.path_timeout:
+            if 0.0 <= age <= self.path_timeout:
                 xy = self._robot_xy(self._path.header.frame_id)
                 if xy is not None:
                     pts = smooth_points(
@@ -228,11 +233,15 @@ class CornerSpeedLimiter(Node):
                         v_ratio_min=self.v_min / max(self.v_top, 1e-3),
                         stop_clearance=self.stop_clear,
                         obstacle_slow_start=self.obs_start)
-        if self.enabled and reason == "straight":
-            v_lim, reason = speed_limit(
+        obstacle_limit = self.v_top
+        if self.enabled:
+            obstacle_limit, _ = speed_limit(
                 self.v_top, self.v_min, d_front=self._front_range,
                 a_brake=self.a_brake, stop_clearance=self.stop_clear,
                 obstacle_slow_start=self.obs_start)
+
+            if obstacle_limit < v_lim:
+                v_lim, reason = obstacle_limit, "obstacle"
 
         # ---- 急停判定 ----
         latched = now_ns < self._brake_until_ns
@@ -255,17 +264,19 @@ class CornerSpeedLimiter(Node):
             self.pub_cmd.publish(Twist())
 
         target = max(0.0, min(self.v_top, v_lim)) / max(self.v_top, 1e-3)
-        dt = 1.0 / float(self.get_parameter("rate_hz").value)
+        dt = (max(0, now_ns - self._last_tick_ns) * 1e-9
+              if self._last_tick_ns is not None else 0.0)
+        self._last_tick_ns = now_ns
         step = self.slew * dt
         if emergency and (self.bypass or scan_stale):
             self._factor = 0.0                       # 立即停，不等斜率
         elif emergency:
             self._factor = max(0.0, self._factor - step)
-        elif target < self._factor and reason == "obstacle":
-            self._factor = target
         else:
             self._factor += max(-step, min(step, target - self._factor))
-        self._factor = max(0.0, min(1.0, self._factor))
+        # A tighter turn target must never hide the hard braking ceiling.
+        ceiling = obstacle_limit / max(self.v_top, 1e-3)
+        self._factor = max(0.0, min(1.0, ceiling, self._factor))
 
         new_v = self._factor * self.v_top
         if reason != self._reason:

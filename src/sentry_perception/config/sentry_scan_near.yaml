@@ -15,8 +15,8 @@ pointcloud_to_laserscan_near:
     transform_tolerance: 0.05
     min_height: 0.02
     max_height: 0.30
-    angle_min: -1.0471975        # Odin 水平 ±60°，不要写 ±180°
-    angle_max: 1.0471975
+    angle_min: -3.14159265       # 云台旋转后，点可落在车体系任意方向
+    angle_max: 3.14159265
     angle_increment: 0.0174533   # 1.0°：近场 3 m 内 5.2 cm/格，点够密
     scan_time: 0.1
     range_min: 0.10              # 车半径 0.315，10 cm 起才不丢近处

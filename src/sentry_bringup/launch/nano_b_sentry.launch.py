@@ -9,7 +9,7 @@
   4. sentry_perception   : 大 Yaw 实时点云投影 + CropBox 车身自滤除 + 障碍融合
   5. sentry_localization : Mid-360S Point-LIO 里程计 + 启动区 ICP 重定位 (map->odom)
   6. sentry_navigation   : RMUL 2027 地图 + Keepout 三大禁区 + A* + MPPI(Omni) + twist_mux
-  7. sentry_decision     : 10Hz py_trees 5 分支全自主战术行为树
+  战术决策待重写，当前不启动。
 ================================================================================
 """
 from pathlib import Path

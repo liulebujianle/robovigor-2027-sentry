@@ -4,7 +4,7 @@
 运行平台：Nano-B / PC Sim (use_sim_time:=true)
 订阅：/scan、/perception/obstacle_cloud、TF(map->odom->base_footprint)
 发布：/cmd_vel_nav (Nav2) -> twist_mux -> /cmd_vel；/keepout_filter_mask、/costmap_filter_info、/map
-Action：/navigate_to_pose（由 sentry_decision 调用）
+Action：/navigate_to_pose（可由 send_goal 调用）
 参数：robot_color:=red|blue 选择对应红/蓝方 Keepout 掩码（封锁对方补给区）。
 """
 from pathlib import Path
@@ -30,7 +30,7 @@ def _nodes(context):
     lifecycle_nodes_b = ['controller_server', 'planner_server', 'behavior_server', 'bt_navigator']
     return [
         Node(package='nav2_map_server', executable='map_server', name='map_server', output='screen',
-             parameters=[params, common, {'yaml_filename': str(maps / 'occupancy/rmul_2027_map.yaml')}]),
+             parameters=[params, common, {'yaml_filename': str(maps / 'occupancy/rmul_2027.yaml')}]),
         Node(package='nav2_map_server', executable='map_server', name='keepout_mask_server', output='screen',
              parameters=[params, common, {'yaml_filename': str(keepout_yaml)}]),
         Node(package='nav2_map_server', executable='costmap_filter_info_server',
