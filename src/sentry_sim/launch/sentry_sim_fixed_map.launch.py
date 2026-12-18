@@ -11,7 +11,9 @@ from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDesc
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
+from nav2_common.launch import RewrittenYaml
 from launch_ros.actions import Node, SetRemap
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
@@ -20,9 +22,19 @@ def generate_launch_description():
     nav2 = Path(get_package_share_directory('nav2_bringup'))
     params = str(nav / 'config/nav2_params.yaml')
     map_file = str(nav / 'maps/rmul_2027/occupancy/rmul_2027_map.yaml')
+    mask = ParameterValue(
+        [str(nav / 'maps/rmul_2027/keepout/rmul_2027_keepout_'),
+         LaunchConfiguration('robot_color'), '.yaml'], value_type=str)
+    fixed_params = RewrittenYaml(
+        source_file=params, convert_types=True,
+        param_rewrites={
+            f'{name}.{name}.ros__parameters.keepout_filter.enabled': 'true'
+            for name in ('global_costmap', 'local_costmap')
+        })
     clock = {'use_sim_time': True}
     fusion = Path(get_package_share_directory('sentry_perception')) / 'config/sim_dual_scan.yaml'
     return LaunchDescription([
+        DeclareLaunchArgument('robot_color', default_value='red', choices=['red', 'blue']),
         DeclareLaunchArgument('gui', default_value='true'),
         DeclareLaunchArgument('rviz', default_value='true'),
         GroupAction([
@@ -42,9 +54,16 @@ def generate_launch_description():
                         '--roll', '0', '--pitch', '0', '--yaw', '0']),
         Node(package='nav2_map_server', executable='map_server', name='map_server',
              output='screen', parameters=[clock, {'yaml_filename': map_file}]),
+        Node(package='nav2_map_server', executable='map_server', name='keepout_mask_server',
+             parameters=[clock, {'yaml_filename': mask, 'topic_name': '/keepout_filter_mask'}]),
+        Node(package='nav2_map_server', executable='costmap_filter_info_server',
+             name='costmap_filter_info_server',
+             parameters=[clock, {'type': 0, 'filter_info_topic': '/costmap_filter_info',
+                                 'mask_topic': '/keepout_filter_mask', 'base': 0.0, 'multiplier': 1.0}]),
         Node(package='nav2_lifecycle_manager', executable='lifecycle_manager',
              name='lifecycle_manager_localization', output='screen',
-             parameters=[clock, {'autostart': True, 'node_names': ['map_server']}]),
+             parameters=[clock, {'autostart': True, 'node_names': [
+                 'map_server', 'keepout_mask_server', 'costmap_filter_info_server']}]),
         Node(package='sentry_perception', executable='sim_dual_scan', name='sim_dual_scan',
              parameters=[str(fusion), {'use_sim_time': True, 'expect_fixed_world': True}], output='screen'),
         GroupAction([
@@ -54,7 +73,7 @@ def generate_launch_description():
                 PythonLaunchDescriptionSource(str(nav2 / 'launch/navigation_launch.py')),
                 launch_arguments={
                     'use_sim_time': 'true', 'autostart': 'true',
-                    'params_file': params, 'use_composition': 'False',
+                    'params_file': fixed_params, 'use_composition': 'False',
                 }.items()),
         ]),
         Node(package='sentry_navigation', executable='sim_guard', name='sim_guard',
@@ -63,4 +82,3 @@ def generate_launch_description():
              arguments=['-d', str(nav2 / 'rviz/nav2_default_view.rviz')],
              condition=IfCondition(LaunchConfiguration('rviz')), output='screen'),
     ])
-

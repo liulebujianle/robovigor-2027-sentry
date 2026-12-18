@@ -144,6 +144,7 @@ def main(args=None):
             now = self.get_clock().now().nanoseconds
             if now < self.prev:
                 self.last = self.report_at = -1
+                self.tf.clear()
                 self.mid.clear()
                 self.odin.clear()
             self.prev = now
@@ -209,4 +210,3 @@ def main(args=None):
     finally:
         node.destroy_node()
         rclpy.try_shutdown()
-

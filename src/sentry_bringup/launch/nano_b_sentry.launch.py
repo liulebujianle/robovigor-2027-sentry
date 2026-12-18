@@ -16,6 +16,7 @@ from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
+from launch_ros.actions import Node
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
@@ -72,6 +73,8 @@ def generate_launch_description() -> LaunchDescription:
                     "robot_color": LaunchConfiguration("robot_color"),
                 }.items(),
             ),
-            # sentry_decision 已清空待重写；完成后恢复此处的 decision.launch.py 引入
+            # Keep ceasefire asserted until a reviewed tactical controller replaces this guard.
+            Node(package="sentry_bringup", executable="navigation_ceasefire",
+                 respawn=True, respawn_delay=0.5, output="screen"),
         ]
     )

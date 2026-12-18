@@ -61,6 +61,8 @@ class TravelSpin(Node):
         self.cmd_timeout = float(gp("cmd_timeout_sec").value)
         self.hold = float(gp("stop_hold_sec").value)
 
+        self._braking = True
+        self.create_subscription(Bool, "/corner_brake_state", self._on_brake, 1)
         self._request = int(gp("default_request").value)
         self._last_cmd = None
         self._last_now = None
@@ -82,6 +84,12 @@ class TravelSpin(Node):
     def _now(self) -> float:
         return self.get_clock().now().nanoseconds * 1e-9
 
+    def _on_brake(self, msg: Bool) -> None:
+        self._braking = msg.data
+        if self._braking:
+            self._last_cmd = None
+            self._tick()
+
     def _on_request(self, msg: UInt8) -> None:
         self._request = int(msg.data) & 0xFF
 
@@ -96,6 +104,13 @@ class TravelSpin(Node):
             self._last_cmd = None
             self._moving_since = self._still_since = None
         self._last_now = now
+
+        if self._braking:
+            self._spinning = False
+            self._moving_since = self._still_since = None
+            self.pub.publish(UInt8(data=0))
+            self.pub_spinning.publish(Bool(data=False))
+            return
 
         if not self.enabled:
             self.pub.publish(UInt8(data=self._request))

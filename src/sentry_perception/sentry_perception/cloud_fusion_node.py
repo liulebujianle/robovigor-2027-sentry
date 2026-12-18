@@ -9,7 +9,7 @@
   1. 按源分层：Mid-360S 走"远场带"(0.08~0.65 m、12 m)，Odin1 走"近场带"
      (0.02~0.35 m、3.5 m)。原来两颗雷达共用一个高度带和量程，
      结果 Odin 的近场优势被 0.08 m 下限裁掉、Mid-360S 又被 3 m 截断。
-  2. 时间窗配对：两路帧的时间差超过 max_pair_dt（默认 60 ms）就只用新的那一路，
+  2. 时间窗配对：两路帧的时间差超过 max_pair_dt（默认 60 ms）就优先保留全向 Mid，
      绝不把 100 ms 前的 Odin 帧和刚到的 Mid-360S 帧混在一起（那是"假统一"）。
   3. 时间戳与 TF：输出用参与融合的最新输入帧时间戳；TF 按各自帧的时间查。
      大 Yaw 以 3 rad/s 转动时，一帧内相位差 17°，用"最新 TF"投会把 5 m 处的墙抹开 1.5 m。
@@ -67,7 +67,7 @@ def _xyz_from_msg(msg):
         f = next((f for f in msg.fields if f.name == name), None)
         if f is None:
             return np.zeros((0, 3), dtype=np.float64)
-        dt = np.dtype(_DATATYPE_TO_NP[int(f.datatype)])
+        dt = np.dtype(_DATATYPE_TO_NP[int(f.datatype)]).newbyteorder(">" if msg.is_bigendian else "<")
         col = np.ascontiguousarray(mat[:, int(f.offset): int(f.offset) + dt.itemsize])
         out[:, i] = col.view(dt).reshape(-1)
     good = np.all(np.isfinite(out), axis=1)
@@ -86,11 +86,11 @@ class CloudFusionNode(Node):
         d("publish_hz", 10.0)
         d("max_cloud_age_sec", 0.30)
         d("stale_warn_sec", 2.0)
-        d("max_pair_dt", 0.06)          # 两路时间差超过它就只用新的那一路
+        d("max_pair_dt", 0.06)          # 两路时间差超过它就优先保留全向 Mid
         d("voxel_size", 0.04)
         d("range_min", 0.15)
-        d("body_half_x", 0.36)
-        d("body_half_y", 0.36)
+        d("body_half_x", 0.315)
+        d("body_half_y", 0.315)
         d("body_z_min", -0.05)
         d("body_z_max", 0.80)
         # 远场：Mid-360S
@@ -160,7 +160,7 @@ class CloudFusionNode(Node):
         s = self.spec[key]
         pts = pts_lidar @ tf_mat[:3, :3].T + tf_mat[:3, 3]
         dist = np.hypot(pts[:, 0], pts[:, 1])
-        in_body = ((np.abs(pts[:, 0]) <= self.bx) & (np.abs(pts[:, 1]) <= self.by)
+        in_body = (((pts[:, 0] / self.bx)**2 + (pts[:, 1] / self.by)**2 <= 1.0)
                    & (pts[:, 2] >= self.bz_min) & (pts[:, 2] <= self.bz_max))
         keep = ((dist >= self.r_min) & (dist <= s["rmax"]) & (~in_body)
                 & (pts[:, 2] >= s["zmin"]) & (pts[:, 2] <= s["zmax"]))
@@ -187,7 +187,7 @@ class CloudFusionNode(Node):
                 self._warn(key, now_ns, "从未收到数据")
                 continue
             msg, recv_ns = entry
-            if (now_ns - recv_ns) * 1e-9 > self.max_age:
+            if not 0 <= (now_ns - recv_ns) * 1e-9 <= self.max_age:
                 self._warn(key, now_ns, f"{(now_ns - recv_ns) * 1e-9:.2f}s 没有新帧")
                 continue
             stamp = msg.header.stamp
@@ -204,21 +204,19 @@ class CloudFusionNode(Node):
             cand[key] = (self._filter(_xyz_from_msg(msg), mat, key),
                          stamp.sec * 1_000_000_000 + stamp.nanosec)
 
-        # 去重发：两路输入都没更新就不发
-        key_pair = (self._stamp_ns("mid360"), self._stamp_ns("odin") if self.enable_odin else 0)
+        if not cand:
+            return
+        if len(cand) == 2:
+            skew = abs(cand["mid360"][1] - cand["odin"][1]) * 1e-9
+            if skew > self.max_pair_dt:
+                # Prefer full coverage unless the Mid frame contains no usable points.
+                key = "mid360" if len(cand["mid360"][0]) else "odin"
+                cand = {key: cand[key]}
+
+        # Failed transforms remain eligible for retry on the next timer tick.
+        key_pair = tuple((key, value[1]) for key, value in cand.items())
         if key_pair == self._last_pub_key:
             return
-        self._last_pub_key = key_pair
-
-        # 时间窗配对：两路差太多就只用新的那一路（"统一"不是把不同时刻硬拼在一起）
-        if len(cand) == 2:
-            (k_new, (p_new, t_new)) = max(cand.items(), key=lambda kv: kv[1][1])
-            k_old = next(k for k in cand if k != k_new)
-            if abs(t_new - cand[k_old][1]) * 1e-9 > self.max_pair_dt:
-                self.get_logger().debug(
-                    f"两路时间差 {abs(t_new - cand[k_old][1]) * 1e-9 * 1000:.0f} ms > "
-                    f"{self.max_pair_dt * 1000:.0f} ms，本帧只用 {k_new}")
-                cand = {k_new: cand[k_new]}
 
         clouds = [v[0] for v in cand.values() if len(v[0])]
         stamp_list = [v[1] for v in cand.values()]
@@ -233,6 +231,7 @@ class CloudFusionNode(Node):
             hdr.stamp = self.get_clock().now().to_msg()
         hdr.frame_id = self.target_frame
         self.pub.publish(self._to_msg(hdr, merged.astype(np.float32)))
+        self._last_pub_key = key_pair
 
     def _warn(self, key, now_ns, reason):
         if (now_ns - self._last_warn_ns[key]) * 1e-9 < self.stale_warn:

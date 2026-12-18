@@ -148,16 +148,31 @@ class CornerSpeedLimiter(Node):
             self._tick()
 
         out = Twist()
-        out.linear.x = msg.linear.x * self._factor
-        out.linear.y = msg.linear.y * self._factor
+        speed = math.hypot(msg.linear.x, msg.linear.y)
+        if self._emergency or not math.isfinite(speed):
+            self.pub_cmd.publish(out)
+            return
+        scale = self._factor
+        if self.enabled and speed > self.v_top:
+            scale *= self.v_top / speed
+        out.linear.x = msg.linear.x * scale
+        out.linear.y = msg.linear.y * scale
         out.linear.z = msg.linear.z
         # 角速度不缩放：全向底盘的转向是独立自由度
         out.angular = msg.angular
         self.pub_cmd.publish(out)
 
     def _on_scan(self, msg: LaserScan) -> None:
+        now = self.get_clock().now().nanoseconds
+        self._check_clock(now)
+        stamp = msg.header.stamp
+        observed = stamp.sec * 1_000_000_000 + stamp.nanosec
+        if not 0 <= now - observed <= self.scan_timeout * 1e9:
+            return
+        if self._scan_recv_ns is not None and observed <= self._scan_recv_ns:
+            return
         self._scan = msg
-        self._scan_recv_ns = self.get_clock().now().nanoseconds
+        self._scan_recv_ns = observed
         self._measure_scan(msg)
 
     def _measure_scan(self, msg: LaserScan, *, cached=False) -> None:
@@ -209,8 +224,18 @@ class CornerSpeedLimiter(Node):
             return None
         return (tf.transform.translation.x, tf.transform.translation.y)
 
+    def _check_clock(self, now):
+        if ((self._last_tick_ns is not None and now < self._last_tick_ns)
+                or (self._scan_recv_ns is not None and now < self._scan_recv_ns)):
+            self._last_tick_ns = self._scan_recv_ns = None
+            self._path = self._scan = None
+            self._brake_until_ns = self._prev_range_ns = 0
+            self._front_range = self._prev_range = float("inf")
+            self._factor = 0.0 if self.enabled else 1.0
+
     def _tick(self) -> None:
         now_ns = self.get_clock().now().nanoseconds
+        self._check_clock(now_ns)
         v_lim, reason, dtheta_deg = self.v_top, "straight", 0.0
 
         if self.enabled and self._path is not None and len(self._path.poses) > 2:
