@@ -21,13 +21,13 @@ import time
 from geometry_msgs.msg import TransformStamped, Twist
 from nav_msgs.msg import Odometry
 import rclpy
-from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 import serial
 from serial import SerialException
-from std_msgs.msg import UInt8
+from std_msgs.msg import UInt8, UInt64MultiArray
 from tf2_ros import TransformBroadcaster
 
 from rv_interfaces.msg import RefereeState
@@ -57,6 +57,17 @@ class ChassisBridgeNode(Node):
         self.declare_parameter("rx_poll_hz", 500.0)
         self.declare_parameter("publish_odom_tf", False)
         self.declare_parameter("follow_gimbal_default", True)
+        # 命令参考系，唯一事实来源（同时决定"要不要在桥接层转坐标"和"下位机的 follow_gimbal 位"）：
+        #   auto   = 跟随 follow_gimbal_default（保持历史行为）
+        #   base   = 按底盘系解算 —— Nav2 的 base_footprint 就是这个系，**边走边转必须用它**
+        #   gimbal = 按大 Yaw 系解算 —— 自转时命令会随底盘旋转叠加，行进方向变成螺旋
+        # 2026-12-13：自转已改为默认项（spin_gear_default=1），
+        # 所以参考系必须默认 base —— 否则自转时命令随大 Yaw 系旋转，行进方向变成螺旋
+        self.declare_parameter("cmd_frame", "base")
+        # 自转时底盘 yaw 由小陀螺接管，Nav2 的 wz 会和它打架，默认丢弃
+        self.declare_parameter("spin_zero_wz", True)
+        # 自转默认档位：0=关 1=移动陀螺 2=高速变速。行为树可用 /chassis/spin_gear 覆盖。
+        self.declare_parameter("spin_gear_default", 1)
 
         self.serial_port_path = str(self.get_parameter("serial_port").value)
         self.baud_rate = int(self.get_parameter("baud_rate").value)
@@ -65,6 +76,25 @@ class ChassisBridgeNode(Node):
         self.rx_poll_hz = float(self.get_parameter("rx_poll_hz").value)
         self.publish_odom_tf = bool(self.get_parameter("publish_odom_tf").value)
         self.follow_gimbal = 1 if bool(self.get_parameter("follow_gimbal_default").value) else 0
+        cmd_frame = str(self.get_parameter("cmd_frame").value).strip().lower()
+        if cmd_frame == "auto":
+            cmd_frame = "gimbal" if self.follow_gimbal else "base"
+        if cmd_frame not in ("base", "gimbal"):
+            self.get_logger().warn(f"未知 cmd_frame='{cmd_frame}'，回退 base")
+            cmd_frame = "base"
+        self.cmd_frame = cmd_frame
+        # 两者必须一致：只改其中一个就会让"算的系"和"解的系"错配
+        self.follow_gimbal = 1 if cmd_frame == "gimbal" else 0
+        self.spin_zero_wz = bool(self.get_parameter("spin_zero_wz").value)
+        self.spin_gear_default = int(self.get_parameter("spin_gear_default").value) & 0xFF
+        self._gimbal_yaw = 0.0
+        self.get_logger().info(
+            f"命令参考系 cmd_frame={self.cmd_frame}（follow_gimbal={self.follow_gimbal}），"
+            f"spin_zero_wz={self.spin_zero_wz}，自转默认档位={self.spin_gear_default}")
+        if self.spin_gear_default != 0 and self.cmd_frame != "base":
+            self.get_logger().warn(
+                "自转默认开启，但命令参考系不是 base：行进方向会随底盘旋转变成螺旋！"
+                "请把 cmd_frame 设为 base（需要下位机支持 follow_gimbal=0）")
 
         self._lock = threading.Lock()
         self._serial: serial.Serial | None = None
@@ -72,7 +102,8 @@ class ChassisBridgeNode(Node):
         self._shutting_down = False
         self._unpacker = FrameUnpacker()
         self._tx_seq = 0
-        self._spin_gear = 0
+        # 自转默认开启：上电即按 spin_gear_default 转，行为树可随时覆盖
+        self._spin_gear = int(self.get_parameter("spin_gear_default").value) & 0xFF
         self._last_cmd_mono = 0.0
         self._watchdog_stopped = False
         self._last_warn_time = 0.0
@@ -84,11 +115,21 @@ class ChassisBridgeNode(Node):
         self._last_odom_mono: float | None = None
 
         self._cb_group = ReentrantCallbackGroup()
+        # Serialize the full RX path (read, parse, integrate, publish), not the watchdog.
+        self._rx_group = MutuallyExclusiveCallbackGroup()
 
         self._referee_pub = self.create_publisher(RefereeState, "/referee/state", 10)
+        if self.publish_odom_tf:
+            # Humble has no Publisher.get_gid(). Exclude endpoints visible before creation.
+            self._prior_odom_gids = self._odom_gids()
+            self._odom_gid = None
         self._odom_pub = self.create_publisher(Odometry, "/chassis/odom", 10)
         self._joint_pub = self.create_publisher(JointState, "/joint_states", 10)
         self._tf_broadcaster = TransformBroadcaster(self) if self.publish_odom_tf else None
+
+        if self.publish_odom_tf:
+            self._odom_epoch = time.monotonic_ns()
+            self._epoch_pub = self.create_publisher(UInt64MultiArray, "/chassis/odom_epoch", 10)
 
         self._cmd_vel_sub = self.create_subscription(
             Twist, "/cmd_vel", self._on_cmd_vel, 10, callback_group=self._cb_group
@@ -99,7 +140,7 @@ class ChassisBridgeNode(Node):
 
         self._connect_serial()
         self.create_timer(self.reconnect_interval_sec, self._on_reconnect, callback_group=self._cb_group)
-        self.create_timer(1.0 / max(self.rx_poll_hz, 50.0), self._on_rx_poll, callback_group=self._cb_group)
+        self.create_timer(1.0 / max(self.rx_poll_hz, 50.0), self._on_rx_poll, callback_group=self._rx_group)
         self.create_timer(0.020, self._on_watchdog, callback_group=self._cb_group)
 
         self.get_logger().info(
@@ -174,7 +215,7 @@ class ChassisBridgeNode(Node):
             payload = ChassisCmdPayload(
                 vx_m_s=vx,
                 vy_m_s=vy,
-                wz_rad_s=wz,
+                wz_rad_s=0.0 if self.spin_zero_wz and spin_gear else wz,
                 spin_gear=spin_gear,
                 follow_gimbal=self.follow_gimbal,
             ).to_bytes()
@@ -228,8 +269,13 @@ class ChassisBridgeNode(Node):
                 except ValueError as exc:
                     self.get_logger().warn(f"Invalid 0x0103 length: {exc}")
 
+    def _odom_gids(self):
+        return {bytes(info.endpoint_gid) for info in self.get_publishers_info_by_topic("/chassis/odom")
+                if info.node_name == self.get_name() and info.node_namespace == self.get_namespace()}
+
     def _publish_odom_and_joint(self, p: ChassisOdomPayload) -> None:
-        now_stamp = self.get_clock().now().to_msg()
+        now = self.get_clock().now()
+        now_stamp = now.to_msg()
         now_mono = time.monotonic()
         dt = 0.0 if self._last_odom_mono is None else min(0.1, max(0.0, now_mono - self._last_odom_mono))
         self._last_odom_mono = now_mono
@@ -264,11 +310,18 @@ class ChassisBridgeNode(Node):
         self._odom_pub.publish(odom)
 
         if self._tf_broadcaster is not None:
+            if self._odom_gid is None:
+                gids = self._odom_gids() - self._prior_odom_gids
+                if len(gids) != 1:
+                    return  # Retry discovery on the next frame; never tag an ambiguous TF.
+                self._odom_gid = gids.pop()
+            self._epoch_pub.publish(UInt64MultiArray(
+                data=[now.nanoseconds, self._odom_epoch, *self._odom_gid]))
             tf_msg = TransformStamped()
             tf_msg.header = odom.header
             tf_msg.child_frame_id = "base_footprint"
-            tf_msg.transform.translation.x = self._odom_x
-            tf_msg.transform.translation.y = self._odom_y
+            tf_msg.transform.translation.x = odom.pose.pose.position.x
+            tf_msg.transform.translation.y = odom.pose.pose.position.y
             tf_msg.transform.rotation = odom.pose.pose.orientation
             self._tf_broadcaster.sendTransform(tf_msg)
 

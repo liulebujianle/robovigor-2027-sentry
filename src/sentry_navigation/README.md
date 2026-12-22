@@ -4,8 +4,10 @@
 - **架构文档**：[`docs/navigation_architecture.md`](../../docs/navigation_architecture.md)
 - **核心目录**：
   - `maps/rmul_2027/`：静态栅格图 (`occupancy/`) 与红/蓝双视角禁区掩码 (`keepout/`，由 `tools/map_editor/generate_rmul2027_maps.py` 生成)；
-  - `config/nav2_omni_mppi.yaml`：`Theta*` 全局规划 + `MPPI (Omni)` 局部避障参数；
+  - `config/nav2_omni_mppi.yaml`：`NavFn + use_astar`（A*）全局规划 + `MPPI (Omni)` 局部避障参数；
   - `config/twist_mux.yaml`：底盘速度四级优先级仲裁配置。
+
+MPPI 的碰撞模型使用局部代价地图的圆形半径。若启用 `consider_footprint`，需先在局部代价地图配置实测多边形轮廓。Nano-B 控制器订阅底盘桥的 `/chassis/odom`，独立仿真 `navigation.launch.py use_sim_time:=true` 与联合仿真均将控制器和 BT 导航器的里程计订阅重映射至 Gazebo 的 `/odom`。可通过 `ros2 node info /controller_server` 核对。
 
 ## 代码要求与硬性红线
 1. 全向轮哨兵**确定只走平地、不爬坡**，`Keepout Filter` 必须封死 **① 敌方补给禁区（防 >3s 黄牌）、② 250mm 矮隧道、③ 200mm 高地斜坡**。
