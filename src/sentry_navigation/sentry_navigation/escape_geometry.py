@@ -66,17 +66,69 @@ class Grid:
             total += cost
         return prefix, total / (steps + 1)
 
-    def choose(self, x, y, yaw, distance, radius, margin, directions):
+    def scan(self, x, y, yaw, distance, radius, margin, directions, weights=None):
+        """返回实际检查过的方向和评分，供控制与 RViz 共用。"""
         if not 4 <= directions <= 144:
             raise ValueError('directions outside 4..144')
-        best = angle = None
-        for i in range(directions):
-            # 同分时保留首选的车后方。返回的方向固定在 odom 中。
-            candidate = yaw + math.pi + math.tau * i / directions
-            score = self.score(x, y, candidate, distance, radius, margin)
-            if score is not None and (best is None or score < best):
-                best, angle = score, candidate
-        return angle
+        angles = [yaw + math.pi + math.tau * i / directions for i in range(directions)]
+        scores = [self.score(x, y, a, distance, radius, margin) for a in angles]
+        samples = math.ceil((distance + margin) / (0.5 * self.resolution)) + 1
+        return angles, scores, rank(scores, samples, weights)
+
+    def choose(self, x, y, yaw, distance, radius, margin, directions):
+        angles, _, chosen = self.scan(x, y, yaw, distance, radius, margin, directions)
+        return None if chosen is None else angles[chosen]
+
+
+@dataclass(frozen=True)
+class Weights:
+    mean: float = 0.30
+    prefix: float = 0.20
+    width: float = 0.30
+    center: float = 0.20
+
+    def __post_init__(self):
+        values = (self.mean, self.prefix, self.width, self.center)
+        if not all(math.isfinite(v) and 0 <= v <= 1 for v in values) or not any(values):
+            raise ValueError('weights must be in [0,1] and not all zero')
+
+
+def sectors(scores):
+    """从任一阻挡方向切开圆环，最后一次迭代回到切点，保证末段也被输出。"""
+    if not scores:
+        return
+    if None not in scores:
+        yield list(range(len(scores)))
+        return
+    cut = scores.index(None)
+    group = []
+    for offset in range(1, len(scores) + 1):
+        i = (cut + offset) % len(scores)
+        if scores[i] is not None:
+            group.append(i)
+        elif group:
+            yield group
+            group = []
+
+
+def rank(scores, samples, weights=None):
+    """硬障碍从不参与排名。只选择已检查的射线，不插值出未验证的角度。"""
+    w = weights or Weights()
+    best = None
+    for group in sectors(scores):
+        count = len(group)
+        # 达到 120° 后不再奖励更宽的出口。全圆可行时没有边界，也没有中心。
+        narrow = max(0., 1. - 3. * count / len(scores))
+        for pos, i in enumerate(group):
+            prefix, mean = scores[i]
+            edge = 0. if count == len(scores) else abs(2*pos + 1 - count) / count
+            cost = (w.mean * mean / 252. + w.prefix * prefix / samples
+                    + w.width * narrow + w.center * edge)
+            # 同分选更宽的出口，再优先靠近车后方。
+            key = (cost, -count, min(i, len(scores)-i), i)
+            if best is None or key < best:
+                best = key
+    return None if best is None else best[-1]
 
 
 def body_velocity(angle, yaw, speed):

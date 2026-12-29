@@ -4,7 +4,7 @@ from threading import Lock
 import time
 
 import rclpy
-from geometry_msgs.msg import Twist
+from geometry_msgs.msg import Point, Twist
 from nav2_msgs.action import BackUp
 from nav2_msgs.msg import Costmap
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
@@ -15,7 +15,9 @@ from rclpy.node import Node
 from rclpy.time import Time
 from tf2_ros import Buffer, TransformListener
 
-from .escape_geometry import Grid, Motion, body_velocity, valid_goal
+from visualization_msgs.msg import Marker, MarkerArray
+
+from .escape_geometry import Grid, Motion, Weights, body_velocity, valid_goal
 
 
 def seconds(stamp):
@@ -27,12 +29,19 @@ class MoveToFree(Node):
         super().__init__('move_to_free')
         if not self.get_parameter('use_sim_time').value:
             raise RuntimeError('move_to_free requires simulation time')
-        self.directions = self.declare_parameter('directions', 36).value
+        self.directions = self.declare_parameter('directions', 72).value
         self.radius = self.declare_parameter('radius', 0.35).value
         self.margin = self.declare_parameter('margin', 0.10).value
         if not (4 <= self.directions <= 144 and 0.35 <= self.radius <= 1.
                 and 0.05 <= self.margin <= 0.5):
             raise ValueError('invalid recovery parameters')
+        self.weights = Weights(**{
+            name: self.declare_parameter('weights.' + name, default).value
+            for name, default in vars(Weights()).items()
+        })
+        self.markers = None
+        if self.declare_parameter('visualize', True).value:
+            self.markers = self.create_publisher(MarkerArray, 'move_to_free/markers', 1)
         self.latest = None
         self.busy = Lock()
         self.tf = Buffer()
@@ -43,6 +52,36 @@ class MoveToFree(Node):
             self, BackUp, 'move_to_free', self.execute,
             callback_group=ReentrantCallbackGroup(), goal_callback=self.accept,
             cancel_callback=lambda _: CancelResponse.ACCEPT)
+
+    def show_scan(self, x, y, length, angles, scores, chosen):
+        """显示本次决策的初始快照，不参与运动控制。"""
+        if self.markers is None or not self.markers.get_subscription_count():
+            return
+        snapshot = MarkerArray()
+        stamp = self.get_clock().now().to_msg()
+        origin = Point(x=x, y=y, z=0.05)
+        for ident, color in enumerate(((0.9, 0.15, 0.1), (0.1, 0.8, 0.35), (0.1, 0.5, 1.0))):
+            marker = Marker()
+            marker.header.frame_id = 'odom'
+            marker.header.stamp = stamp
+            marker.ns = 'escape_scan'
+            marker.id = ident
+            marker.type = Marker.ARROW if ident == 2 else Marker.LINE_LIST
+            marker.pose.orientation.w = 1.
+            marker.color.r, marker.color.g, marker.color.b = color
+            marker.color.a = 1. if ident == 2 else 0.6
+            marker.scale.x = 0.025 if ident == 2 else 0.005
+            marker.scale.y = marker.scale.z = 0.05
+            marker.lifetime = Duration(seconds=3.).to_msg()
+            for i, angle in enumerate(angles):
+                category = 2 if i == chosen else int(scores[i] is not None)
+                if category == ident:
+                    tip = Point(x=x + length*math.cos(angle), y=y + length*math.sin(angle), z=0.05)
+                    marker.points.extend([origin, tip])
+            if not marker.points:
+                marker.action = Marker.DELETE
+            snapshot.markers.append(marker)
+        self.markers.publish(snapshot)
 
     def receive(self, msg):
         self.latest = msg
@@ -100,9 +139,12 @@ class MoveToFree(Node):
                 continue
             grid, x, y, yaw = self.observe(msg, now)
             if motion is None:
-                angle = grid.choose(x, y, yaw, target, self.radius, self.margin, self.directions)
-                if angle is None:
+                angles, scores, chosen = grid.scan(
+                    x, y, yaw, target, self.radius, self.margin, self.directions, self.weights)
+                self.show_scan(x, y, target + self.margin, angles, scores, chosen)
+                if chosen is None:
                     raise ValueError('no traversable direction')
+                angle = angles[chosen]
                 motion = Motion(x, y, angle, target, speed)
                 began = now
                 self.get_logger().info(f'Selected odom angle {math.degrees(angle):.1f} deg')

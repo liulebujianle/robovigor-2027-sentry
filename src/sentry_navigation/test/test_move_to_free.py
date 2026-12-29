@@ -94,4 +94,71 @@ def test_bt_and_config():
     assert valid_goal(*(float(extra.get(key)) for key in
                         ('backup_dist', 'backup_speed', 'time_allowance')))
     params = yaml.safe_load((ROOT/'config/move_to_free.yaml').read_text(encoding='utf8'))
-    assert params['move_to_free']['ros__parameters']['directions'] == 36
+    assert params['move_to_free']['ros__parameters']['directions'] == 72
+
+def test_three_exits_and_wraparound():
+    from sentry_navigation.escape_geometry import sectors, rank
+    # 索引 0 指向车后，跨 0 的扇区也是同一个出口。
+    scores = [None] * 72
+    for i in [*range(6, 14), *range(20, 24), *range(40, 60)]:
+        scores[i] = (0, 0.)
+    assert [len(g) for g in sectors(scores)] == [8, 4, 20]
+    assert rank(scores, 11) in (49, 50)
+    wrapped = [(0, 0.), (0, 0.), None, None, None, None, None, (0, 0.)]
+    assert list(sectors(wrapped)) == [[7, 0, 1]]
+    assert rank(wrapped, 11) == 0
+
+
+def test_extreme_sectors():
+    from sentry_navigation.escape_geometry import rank
+    assert rank([None]*72, 11) is None
+    assert rank([(0, 0.)]*72, 11) == 0
+    assert rank([None, (2, 150.), None, None], 11) == 1
+    assert rank([(1, 100.), (0, 0.), (1, 100.), (1, 100.)], 11) == 1
+
+
+def test_cost_can_outweigh_width():
+    from sentry_navigation.escape_geometry import rank
+    scores = [None]*72
+    scores[2:10] = [(0, 0.)]*8
+    scores[30:50] = [(11, 252.)]*20
+    assert rank(scores, 11) in (5, 6)
+
+
+def test_ranking_never_selects_blocked_direction():
+    from sentry_navigation.escape_geometry import rank, sectors
+    for mask in range(256):
+        scores = [(0, 0.) if mask & (1 << i) else None for i in range(8)]
+        valid = [i for i, score in enumerate(scores) if score is not None]
+        assert sorted(i for g in sectors(scores) for i in g) == valid
+        assert (rank(scores, 11) in valid) if valid else rank(scores, 11) is None
+
+
+def test_weights_and_centering():
+    from sentry_navigation.escape_geometry import rank, Weights
+    for v in (float('nan'), -0.1, 1.01):
+        with pytest.raises(ValueError):
+            Weights(width=v)
+    with pytest.raises(ValueError):
+        Weights(0., 0., 0., 0.)
+    scores = [None]*72
+    scores[0] = (0, 0.)
+    scores[10:21] = [(0, 30.)]*11
+    assert rank(scores, 11) == 15
+    assert rank(scores, 11, Weights(1., 0., 0., 0.)) == 0
+
+
+def test_actual_config_and_recheck(grid):
+    from sentry_navigation.escape_geometry import Weights
+    cfg = yaml.safe_load((ROOT/'config/move_to_free.yaml').read_text(encoding='utf8'))
+    params = cfg['move_to_free']['ros__parameters']
+    assert params['visualize'] is True
+    weights = Weights(**params['weights'])
+    mark(grid, -9, 0, 254)
+    for yaw in (0., math.pi/2, math.pi, -math.pi/2):
+        angles, scores, idx = grid.scan(0., 0., yaw, .15, .35, params['margin'],
+                                        params['directions'], weights)
+        assert idx is not None and scores[idx] is not None
+        assert grid.score(0., 0., angles[idx], .15, .35, .10) == scores[idx]
+    mark(grid, 0, 0, 254)
+    assert grid.score(0., 0., angles[idx], .15, .35, .10) is None
