@@ -74,4 +74,6 @@ ros2 action send_goal /move_to_free nav2_msgs/action/BackUp '{target: {x: 0.15, 
 - width 0.30，出口每增加 5° 会减小窄口惩罚，达到 120° 后不再增加宽度奖励。
 - center 0.20，越靠近扇区两侧，惩罚越大。完全同分时先选更宽的扇区，再选更接近车后的方向。
 
+单独启动 RViz 时运行 `rviz2 --ros-args -p use_sim_time:=true`，让标记寿命随仿真时钟计时，暂停仿真时计时也暂停。
+
 在 RViz 先将 Fixed Frame 设为 odom，添加 MarkerArray，订阅 /move_to_free/markers，再发送手动目标。红线为淘汰方向，绿线为其他候选方向，蓝箭头为最终选向。线长表示检查距离，不能用来推断障碍物的距离。快照只在初次选向时发布，保留 3 秒仿真时间。visualize 设为 false 可关闭。依赖 ROS 2 的 visualization_msgs。权重与余量均为仿真初值，需结合实际数据调优。
