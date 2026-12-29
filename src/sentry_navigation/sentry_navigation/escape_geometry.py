@@ -1,7 +1,13 @@
 """全向脱困的几何与进度判断。只使用标准库，便于离线测试。"""
 from dataclasses import dataclass
 import math
+from ctypes import c_float
 from typing import Sequence
+
+
+# CostmapMetaData.resolution 的线上类型为 float32。
+MIN_RESOLUTION = c_float(0.005).value
+MAX_RESOLUTION = c_float(0.1).value
 
 
 @dataclass(frozen=True)
@@ -16,7 +22,7 @@ class Grid:
     def __post_init__(self):
         if not (self.width > 0 and self.height > 0
                 and len(self.data) == self.width * self.height
-                and 0.005 <= self.resolution <= 0.1
+                and MIN_RESOLUTION <= self.resolution <= MAX_RESOLUTION
                 and math.isfinite(self.ox) and math.isfinite(self.oy)):
             raise ValueError('invalid local costmap')
 

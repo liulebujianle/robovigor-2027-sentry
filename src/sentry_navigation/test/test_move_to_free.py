@@ -1,5 +1,6 @@
 """Offline tests: no ROS installation or robot required."""
 import math
+import struct
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -10,6 +11,18 @@ from sentry_navigation.escape_geometry import Grid, Motion, body_velocity, valid
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize('value', [0.005, 0.1])
+def test_float32_resolution_limits(value):
+    received, = struct.unpack('f', struct.pack('f', value))
+    assert Grid(1, 1, received, 0, 0, [0]).resolution == received
+
+
+@pytest.mark.parametrize('value', [0.004999, 0.100001, math.nan])
+def test_invalid_resolution(value):
+    with pytest.raises(ValueError):
+        Grid(1, 1, value, 0, 0, [0])
 
 
 @pytest.fixture

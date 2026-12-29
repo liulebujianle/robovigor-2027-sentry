@@ -1,5 +1,6 @@
-"""仅供隔离仿真。沿用 Nav2 BackUp action 和主导航限速链路。"""
+"""仅供隔离仿真。复用 Nav2 BackUp 消息类型及主导航限速链路，行驶方向由地图评分决定。"""
 import math
+import signal
 from threading import Lock
 import time
 
@@ -12,6 +13,7 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.duration import Duration
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 from tf2_ros import Buffer, TransformListener
 
@@ -44,6 +46,7 @@ class MoveToFree(Node):
             self.markers = self.create_publisher(MarkerArray, 'move_to_free/markers', 1)
         self.latest = None
         self.busy = Lock()
+        self.stopping = False
         self.tf = Buffer()
         self.listener = TransformListener(self.tf, self)
         self.cmd = self.create_publisher(Twist, 'cmd_vel_nav_raw', 1)
@@ -90,7 +93,7 @@ class MoveToFree(Node):
         return self.get_clock().now().nanoseconds * 1e-9
 
     def accept(self, goal):
-        if (not self.get_parameter('use_sim_time').value or goal.target.y or goal.target.z
+        if (self.stopping or not self.get_parameter('use_sim_time').value or goal.target.y or goal.target.z
                 or not valid_goal(abs(goal.target.x), goal.speed, seconds(goal.time_allowance))
                 or not self.busy.acquire(blocking=False)):
             return GoalResponse.REJECT
@@ -122,7 +125,7 @@ class MoveToFree(Node):
         previous = start
         motion = None
         began = start
-        while rclpy.ok() and not handle.is_cancel_requested:
+        while rclpy.ok() and not self.stopping and not handle.is_cancel_requested:
             now, wall = self.now(), time.monotonic()
             if now > previous:
                 last_tick = wall
@@ -155,7 +158,7 @@ class MoveToFree(Node):
             handle.publish_feedback(BackUp.Feedback(distance_traveled=progress))
             if progress >= target:
                 return True
-            if handle.is_cancel_requested:
+            if self.stopping or handle.is_cancel_requested:
                 break
             if time.monotonic()-wall > 0.1:
                 raise ValueError('control computation exceeded 100 ms')
@@ -189,16 +192,27 @@ class MoveToFree(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     node = MoveToFree()
     # 控制循环占用一个线程，其他线程继续接收 TF、地图和取消请求。
     executor = MultiThreadedExecutor(num_threads=3)
     executor.add_node(node)
+
+    # 信号处理只通知退出。等待执行线程在 context 有效时发布零速，再销毁节点。
+    def request_stop(signum, frame):
+        node.stopping = True
+
+    previous = {sig: signal.signal(sig, request_stop)
+                for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
-        executor.spin()
-    except KeyboardInterrupt:
-        pass
+        while rclpy.ok() and not node.stopping:
+            executor.spin_once(timeout_sec=0.05)
     finally:
-        executor.shutdown()
-        node.destroy_node()
-        rclpy.try_shutdown()
+        node.stopping = True
+        try:
+            executor.shutdown()
+            node.destroy_node()
+            rclpy.try_shutdown()
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)

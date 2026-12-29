@@ -62,7 +62,7 @@ ros2 action send_goal /move_to_free nav2_msgs/action/BackUp '{target: {x: 0.15, 
 
 手动检查通过后重启主导航，把 manual 改成 auto。仅替换单目标 NavigateToPose 的默认行为树。显式指定其他树的目标不会用本树。RoundRobin 依次尝试清图、旋转、等待、原生倒退和全向脱困，首次失败不一定触发全向脱困。改回 off 或省略参数可恢复原配置。启用时必须使用仿真时间。
 
-在 config/move_to_free.yaml 中分别试 18、36、72 个方向。固定车头、起点、障碍布局，比较成功率、最小间距和耗时。margin 是终点之外的额外检查距离，默认 0.10 m，按制动实验调整。半径读取局部图 robot_radius 和 footprint_padding 之和，最低 0.35 m。先用 test/test_move_to_free.py 中的车身边缘障碍用例理解半径的影响。不要通过缩小半径或绕开限速器来提高成功率。
+在 config/move_to_free.yaml 中分别试 18、36、72 个方向。每次修改 directions 后重新构建、加载工作空间并重启导航，用 `ros2 param get /move_to_free directions` 核对实际方向数后再开始测试。固定车头、起点、障碍布局，比较成功率、最小间距和耗时。margin 是终点之外的额外检查距离，默认 0.10 m，按制动实验调整。半径读取局部图 robot_radius 和 footprint_padding 之和，最低 0.35 m。先用 test/test_move_to_free.py 中的车身边缘障碍用例理解半径的影响。不要通过缩小半径或绕开限速器来提高成功率。
 
 ### 连续扇区选向与 RViz
 
